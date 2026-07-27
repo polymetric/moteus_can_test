@@ -84,16 +84,44 @@ static const double AS5600_PPR = 4096.0;
 
 uint8_t i2c_buf[16];
 
-double pan_target = 0;
+uint16_t pan_raw = 0;
+double pan_float = 0;
 double pan_last = 0;
+double pan_unscaled = 0;
+double pan_unscaled_last = 0;
 int32_t pan_revs = 0;
+double pan_target = 0;
 
-double tilt_target = 0;
+uint16_t tilt_raw = 0;
+double tilt_float = 0;
+double tilt_unscaled = 0;
+double tilt_unscaled_last = 0;
 double tilt_last = 0;
 int32_t tilt_revs = 0;
+double tilt_target = 0;
 
-int pan_speed = 0;
-int tilt_speed = 0;
+double pan_ratio = 0;
+double tilt_ratio = 0;
+
+static const double PAN_SPEED_RATIO_1 = 19;
+static const double PAN_SPEED_RATIO_2 = 35.5;
+static const double PAN_SPEED_RATIO_3 = 65;
+
+static const double TILT_SPEED_RATIO_1 = 19;
+static const double TILT_SPEED_RATIO_2 = 35.5;
+static const double TILT_SPEED_RATIO_3 = 65;
+
+static const double PAN_HOME  = 0.274517;
+static const double TILT_HOME = 0.419395;
+
+bool motor_power = false;
+bool estop = true;
+bool sw_motor_power = false;
+bool sw_estop = false;
+
+bool first_loop = true;
+
+int err = 0;
 
 /* USER CODE END PV */
 
@@ -113,13 +141,15 @@ static void MX_I2C3_Init(void);
 /* USER CODE BEGIN 0 */
 
 void home() {
-	pan_target = 0;
-	pan_last = 0;
+	pan_float = 0;
+	pan_unscaled = 0;
 	pan_revs = 0;
+	pan_target = 0;
 
-	tilt_target = 0;
-	tilt_last = 0;
+	tilt_float = 0;
+	tilt_unscaled = 0;
 	tilt_revs = 0;
+	tilt_target = 0;
 
 	sprintf(pbuf, "homed\n");
 	HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
@@ -188,91 +218,141 @@ int main(void)
 //		sprintf(pbuf, "last loop time: %lu\n", now-last_send);
 //		HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
 
-		HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
 
 
 
-		// handle control panel inputs
+		// handle control panel inputs /////////////////////////////////////////////////////////////////////////////////////////////////////
 
-		// home button
-		if (HAL_GPIO_ReadPin(BTN_HOME_GPIO_Port, BTN_HOME_Pin) == GPIO_PIN_SET) {
-			HAL_GPIO_WritePin(BTN_HOME_LED_GPIO_Port, BTN_HOME_LED_Pin, GPIO_PIN_SET);
-			home();
+		// estop & motor power switch
+		sw_motor_power = HAL_GPIO_ReadPin(SW_MOTOR_POWER_GPIO_Port, SW_MOTOR_POWER_Pin);
+		// inverted since we're using just the NC terminal for now
+		sw_estop = !HAL_GPIO_ReadPin(SW_ESTOP_GPIO_Port, SW_ESTOP_Pin);
+		if (sw_estop) {
+			estop = true;
+		}
+		if (!sw_estop && !sw_motor_power) {
+			estop = false;
+		}
+		motor_power = !estop && sw_motor_power;
+
+		if (estop) {
+			HAL_GPIO_WritePin(LED_FAULT_GPIO_Port, LED_FAULT_Pin, GPIO_PIN_SET);
 		} else {
-			HAL_GPIO_WritePin(BTN_HOME_LED_GPIO_Port, BTN_HOME_LED_Pin, GPIO_PIN_RESET);
+			HAL_GPIO_WritePin(LED_FAULT_GPIO_Port, LED_FAULT_Pin, GPIO_PIN_RESET);
 		}
 
-		// pan speed
-		if (HAL_GPIO_ReadPin(PAN_SPEED_1_GPIO_Port, PAN_SPEED_1_Pin)) {
-			pan_speed = 1;
-		}
-		if (HAL_GPIO_ReadPin(PAN_SPEED_2_GPIO_Port, PAN_SPEED_2_Pin)) {
-			pan_speed = 2;
-		}
-		if (HAL_GPIO_ReadPin(PAN_SPEED_3_GPIO_Port, PAN_SPEED_3_Pin)) {
-			pan_speed = 3;
-		}
-
-		// tilt speed
-		if (HAL_GPIO_ReadPin(TILT_SPEED_1_GPIO_Port, TILT_SPEED_1_Pin)) {
-			tilt_speed = 1;
-		}
-		if (HAL_GPIO_ReadPin(TILT_SPEED_2_GPIO_Port, TILT_SPEED_2_Pin)) {
-			tilt_speed = 2;
-		}
-		if (HAL_GPIO_ReadPin(TILT_SPEED_3_GPIO_Port, TILT_SPEED_3_Pin)) {
-			tilt_speed = 3;
-		}
-
-		if (loop_count % 100 == 0) {
+		if (loop_count % 300 == 0) {
+			HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5);
 			offset = 0;
-			offset += sprintf(pbuf+offset, "mtr pwr: %d\n", HAL_GPIO_ReadPin(SW_MOTOR_POWER_GPIO_Port, SW_MOTOR_POWER_Pin));
-			offset += sprintf(pbuf+offset, "pan_speed: %d\n", pan_speed);
-			offset += sprintf(pbuf+offset, "tilt_speed: %d\n\n", tilt_speed);
+			offset += sprintf(pbuf+offset, "\n\n\n");
+			offset += sprintf(pbuf+offset, "sw_estop: %d\n", sw_estop);
+			offset += sprintf(pbuf+offset, "estop state: %d\n", estop);
+			offset += sprintf(pbuf+offset, "sw_mtr pwr: %d\n", sw_motor_power);
+			offset += sprintf(pbuf+offset, "mtr pw onr: %d\n", motor_power);
+			offset += sprintf(pbuf+offset, "pan_speed: %f\n", pan_ratio);
+			offset += sprintf(pbuf+offset, "tilt_speed: %f\n\n", tilt_ratio);
+			HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
+			offset = 0;
+			offset += sprintf(pbuf+offset, "pan_target: %f\n", pan_target);
+			offset += sprintf(pbuf+offset, "tilt_target: %f\n", tilt_target);
 			HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
 			offset = 0;
 		}
 
+		if (!estop) {
+			// home button
+			if (HAL_GPIO_ReadPin(BTN_HOME_GPIO_Port, BTN_HOME_Pin) == GPIO_PIN_SET) {
+				HAL_GPIO_WritePin(BTN_HOME_LED_GPIO_Port, BTN_HOME_LED_Pin, GPIO_PIN_SET);
+				home();
+			} else {
+				HAL_GPIO_WritePin(BTN_HOME_LED_GPIO_Port, BTN_HOME_LED_Pin, GPIO_PIN_RESET);
+			}
+		}
+
+		// pan speed
+		if (HAL_GPIO_ReadPin(PAN_SPEED_1_GPIO_Port, PAN_SPEED_1_Pin)) {
+			pan_ratio = PAN_SPEED_RATIO_1;
+		}
+		if (HAL_GPIO_ReadPin(PAN_SPEED_2_GPIO_Port, PAN_SPEED_2_Pin)) {
+			pan_ratio = PAN_SPEED_RATIO_2;
+		}
+		if (HAL_GPIO_ReadPin(PAN_SPEED_3_GPIO_Port, PAN_SPEED_3_Pin)) {
+			pan_ratio = PAN_SPEED_RATIO_3;
+		}
+
+		// tilt speed
+		if (HAL_GPIO_ReadPin(TILT_SPEED_1_GPIO_Port, TILT_SPEED_1_Pin)) {
+			tilt_ratio = TILT_SPEED_RATIO_1;
+		}
+		if (HAL_GPIO_ReadPin(TILT_SPEED_2_GPIO_Port, TILT_SPEED_2_Pin)) {
+			tilt_ratio = TILT_SPEED_RATIO_2;
+		}
+		if (HAL_GPIO_ReadPin(TILT_SPEED_3_GPIO_Port, TILT_SPEED_3_Pin)) {
+			tilt_ratio = TILT_SPEED_RATIO_3;
+		}
 
 
-		//debug
-		loop_count += 1;
-		last_send = now;
-		continue;
 
-		// get sensor data
+		// get sensor data /////////////////////////////////////////////////////////////////////////////////////////////////////
 		// PAN
+		memset(i2c_buf, 0, 16);
 		i2c_buf[0] = AS5600_REG_ANGLE_H;
-		HAL_I2C_Master_Transmit(&hi2c3, AS5600_ADDR, i2c_buf, 1, 1);
-		HAL_I2C_Master_Receive(&hi2c3, AS5600_ADDR, i2c_buf, 2, 1);
-		uint16_t pan_raw = (i2c_buf[0] << 8) | (i2c_buf[1]);
-		double pan_float = pan_raw / AS5600_PPR;
+		err = HAL_I2C_Master_Transmit(&hi2c3, AS5600_ADDR, i2c_buf, 1, 10);
+		if (err) {
+			sprintf(pbuf, "pan transmit error: %lu\n", HAL_I2C_GetError(&hi2c3));
+			  MX_I2C1_Init();
+			  MX_I2C3_Init();
+		}
+		err = HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
+		if (err) {
+			sprintf(pbuf, "pan receive error\n");
+			  MX_I2C1_Init();
+			  MX_I2C3_Init();
+		}
+		memset(i2c_buf, 0, 16);
+		HAL_I2C_Master_Receive(&hi2c3, AS5600_ADDR, i2c_buf, 2, 10);
+		pan_raw = (i2c_buf[0] << 8) | (i2c_buf[1]);
+		pan_float = pan_raw / AS5600_PPR;
 		if (pan_float > 0.75 && pan_last < 0.25) { pan_revs--; }
 		if (pan_float < 0.25 && pan_last > 0.75) { pan_revs++; }
 		pan_last = pan_float;
-//		pan_target = -(pan_revs+pan_float)/19.0;
-		pan_target = -(pan_revs+pan_float)/35.5;
-//		sprintf(pbuf, "pan_raw: %d\n", pan_raw);
-		sprintf(pbuf, "pan_target: %f\n", pan_target);
-		HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 1);
+		pan_unscaled = pan_revs+pan_float;
+		pan_target += (pan_unscaled - pan_unscaled_last) / pan_ratio;
+		pan_unscaled_last = pan_unscaled;
+
+//		sprintf(pbuf, "pan_target: %f\n", pan_target);
+//		HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
 
 		// TILT
+		memset(i2c_buf, 0, 16);
 		i2c_buf[0] = AS5600_REG_ANGLE_H;
-		HAL_I2C_Master_Transmit(&hi2c1, AS5600_ADDR, i2c_buf, 1, 1);
-		HAL_I2C_Master_Receive(&hi2c1, AS5600_ADDR, i2c_buf, 2, 1);
-		uint16_t tilt_raw = (i2c_buf[0] << 8) | (i2c_buf[1]);
-		double tilt_float = tilt_raw / AS5600_PPR;
+		HAL_I2C_Master_Transmit(&hi2c1, AS5600_ADDR, i2c_buf, 1, 10);
+		if (err) {
+			sprintf(pbuf, "tilt transmit error\n");
+			  MX_I2C1_Init();
+			  MX_I2C3_Init();
+		}
+		memset(i2c_buf, 0, 16);
+		HAL_I2C_Master_Receive(&hi2c1, AS5600_ADDR, i2c_buf, 2, 10);
+		if (err) {
+			sprintf(pbuf, "tilt receive error\n");
+			  MX_I2C1_Init();
+			  MX_I2C3_Init();
+		}
+		tilt_raw = (i2c_buf[0] << 8) | (i2c_buf[1]);
+		tilt_float = tilt_raw / AS5600_PPR;
 		if (tilt_float > 0.75 && tilt_last < 0.25) { tilt_revs--; }
 		if (tilt_float < 0.25 && tilt_last > 0.75) { tilt_revs++; }
 		tilt_last = tilt_float;
-		//		tilt_target = -(tilt_revs+tilt_float)/(4.25*6);
-		tilt_target = -(tilt_revs+tilt_float)/(9.25*6);
-//		sprintf(pbuf, "tilt_raw: %d\n\n", tilt_raw);
-//		sprintf(pbuf, "tilt_target: %f\n", tilt_target);
+		tilt_unscaled = tilt_revs+tilt_float;
+		tilt_target += (tilt_unscaled - tilt_unscaled_last) / tilt_ratio;
+		tilt_unscaled_last = tilt_unscaled;
+
+//		sprintf(pbuf, "tilt_target: %f	\n", tilt_target);
 //		HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
 
 
-		// send motor commands
+		// send motor commands /////////////////////////////////////////////////////////////////////////////////////////////////////
 
 //		if (moteus1.last_result().values.mode != mjbots::moteus::Mode::kPosition) {
 //			  moteus1.SetStop();
@@ -282,14 +362,24 @@ int main(void)
 //			  moteus2.SetStop();
 //		}
 
-		Moteus::PositionMode::Command cmd;
-		cmd.position = pan_target;
-		cmd.velocity = 0.0f;
-//		cmd.velocity_limit = 0.1f;
-		cmd.accel_limit = 1.0f;
-		moteus1.SetPosition(cmd);
-		cmd.position = tilt_target;
-		moteus2.SetPosition(cmd);
+
+		if (motor_power) {
+			HAL_GPIO_WritePin(SW_MOTOR_POWER_LED_GPIO_Port, SW_MOTOR_POWER_LED_Pin, GPIO_PIN_SET);
+
+			Moteus::PositionMode::Command cmd;
+			cmd.velocity = 0.0f;
+	//		cmd.velocity_limit = 0.1f;
+			cmd.accel_limit = 1.0f; // TODO make configurable
+
+			cmd.position = -pan_target+PAN_HOME;
+			moteus1.SetPosition(cmd);
+			cmd.position = -tilt_target+TILT_HOME;
+			moteus2.SetPosition(cmd);
+		} else {
+			moteus1.SetStop();
+			moteus2.SetStop();
+			HAL_GPIO_WritePin(SW_MOTOR_POWER_LED_GPIO_Port, SW_MOTOR_POWER_LED_Pin, GPIO_PIN_RESET);
+		}
 
 
 		FDCAN_ProtocolStatusTypeDef protocol_status;
@@ -300,25 +390,26 @@ int main(void)
 	    }
 
 
-		////////////////////// DEBUG //////////////////////////
+		////////////////////// DEBUG ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 		if (loop_count % 50 == 0) {
+			// MOTEUS DEBUG
 			  auto print_moteus = [](const Moteus::Query::Result& query) {
-			    offset += sprintf(pbuf+offset, "\n\nmode: %d\n", static_cast<int>(query.mode));
+//			    offset += sprintf(pbuf+offset, "\n\nmode: %d\n", static_cast<int>(query.mode));
 //			    offset += sprintf(pbuf+offset, "position: %f\n", query.position);
 //			    offset += sprintf(pbuf+offset, "velocity: %f\n", query.velocity);
-				HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 1);
+//				HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 1);
 			  };
 
 
 			  print_moteus(moteus1.last_result().values);
 	//		  offset += sprintf(pbuf, " / ");
 	//		  print_moteus(moteus2.last_result().values);
-			  sprintf(pbuf, "requested position: %f\nrequested velocity: %f\nrequested accel limit: %f\n", cmd.position, cmd.velocity, cmd.accel_limit);
+//			  sprintf(pbuf, "requested position: %f\nrequested velocity: %f\nrequested accel limit: %f\n", cmd.position, cmd.velocity, cmd.accel_limit);
 //				HAL_UART_Transmit(&huart2, (uint8_t*) pbuf, strlen(pbuf), 10);
 
 
 
-
+			  // CAN DEBUG
 			if (protocol_status.LastErrorCode != FDCAN_PROTOCOL_ERROR_NO_CHANGE || protocol_status.BusOff) {
 				sprintf(pbuf,
 						"\nlast error code: %lu\ndata last error code: %lu\nactivity: %lu\nbus off: %lu\ndelay comp: %lu\n\n",
@@ -337,6 +428,7 @@ int main(void)
 
 		loop_count += 1;
 		last_send = now;
+		first_loop = false;
 	}
 
     /* USER CODE END WHILE */
@@ -666,7 +758,23 @@ static void MX_GPIO_Init(void)
   __HAL_RCC_GPIOB_CLK_ENABLE();
 
   /*Configure GPIO pin Output Level */
+  HAL_GPIO_WritePin(GPIOA, LED_FAULT_Pin|SW_MOTOR_POWER_LED_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pin Output Level */
   HAL_GPIO_WritePin(BTN_HOME_LED_GPIO_Port, BTN_HOME_LED_Pin, GPIO_PIN_RESET);
+
+  /*Configure GPIO pins : LED_FAULT_Pin SW_MOTOR_POWER_LED_Pin */
+  GPIO_InitStruct.Pin = LED_FAULT_Pin|SW_MOTOR_POWER_LED_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+
+  /*Configure GPIO pins : SW_ESTOP_Pin SW_MOTOR_POWER_Pin PAN_SPEED_3_Pin */
+  GPIO_InitStruct.Pin = SW_ESTOP_Pin|SW_MOTOR_POWER_Pin|PAN_SPEED_3_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
+  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /*Configure GPIO pins : PAN_SPEED_2_Pin PAN_SPEED_1_Pin */
   GPIO_InitStruct.Pin = PAN_SPEED_2_Pin|PAN_SPEED_1_Pin;
@@ -686,20 +794,6 @@ static void MX_GPIO_Init(void)
   GPIO_InitStruct.Pull = GPIO_NOPULL;
   GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
   HAL_GPIO_Init(BTN_HOME_LED_GPIO_Port, &GPIO_InitStruct);
-
-  /*Configure GPIO pins : SW_MOTOR_POWER_Pin PAN_SPEED_3_Pin */
-  GPIO_InitStruct.Pin = SW_MOTOR_POWER_Pin|PAN_SPEED_3_Pin;
-  GPIO_InitStruct.Mode = GPIO_MODE_INPUT;
-  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
-  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
-
-  /*Configure GPIO pin : PA9 */
-  GPIO_InitStruct.Pin = GPIO_PIN_9;
-  GPIO_InitStruct.Mode = GPIO_MODE_AF_OD;
-  GPIO_InitStruct.Pull = GPIO_NOPULL;
-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_LOW;
-  GPIO_InitStruct.Alternate = GPIO_AF4_I2C2;
-  HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
 
   /* USER CODE BEGIN MX_GPIO_Init_2 */
 

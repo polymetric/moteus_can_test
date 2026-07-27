@@ -67,6 +67,12 @@ void Error_Handler(void);
 #define RCC_OSC_IN_GPIO_Port GPIOF
 #define RCC_OSC_OUT_Pin GPIO_PIN_1
 #define RCC_OSC_OUT_GPIO_Port GPIOF
+#define LED_FAULT_Pin GPIO_PIN_0
+#define LED_FAULT_GPIO_Port GPIOA
+#define SW_ESTOP_Pin GPIO_PIN_6
+#define SW_ESTOP_GPIO_Port GPIOA
+#define SW_MOTOR_POWER_LED_Pin GPIO_PIN_7
+#define SW_MOTOR_POWER_LED_GPIO_Port GPIOA
 #define PAN_SPEED_2_Pin GPIO_PIN_4
 #define PAN_SPEED_2_GPIO_Port GPIOC
 #define PAN_SPEED_1_Pin GPIO_PIN_5
