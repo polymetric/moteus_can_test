@@ -5,7 +5,7 @@ A full-size cinema camera remote head controlled by pan & tilt wheels.
 [remote head first test [BfLZwkLsT-I].webm](https://github.com/user-attachments/assets/31802349-2931-4ec2-b100-0d1022e270ad)
 
 This repository contains the design files for all hardware and software needed to build the head.
-Fusion 360 files for printed parts,  STM32 source code for the control box 
+Fusion 360 files for printed parts, KiCad for PCBs, and STM32 source code for the control box.
 
 
 # Design
